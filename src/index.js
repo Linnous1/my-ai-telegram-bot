@@ -127,6 +127,7 @@ async function handleMessage(message, env) {
   // Sticker, voice စတဲ့ စာမပါတာတွေကို ကျော်ပါ
   if (!text) return;
 
+  await tgJson(env, 'sendChatAction', { chat_id: chatId, action: 'typing' });  
   return handleChat(env, chatId, text);
 }
 
