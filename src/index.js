@@ -4,9 +4,9 @@ import fontkit from '@pdf-lib/fontkit';
 // ⬇️ BotFather က ရတဲ့ token အသစ်ကို ' ' ကြားမှာ ထည့်ပါ (repo က Private ဖြစ်ရပါမယ်)
 const BOT_TOKEN = '9139524655:AAGRnHsv5DKmR5JIqBjQUsZZYvDiROJqyNI';
 
-const CHAT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+// စာ၊ ဓာတ်ပုံ၊ PDF သုံးခုလုံးအတွက် model
+const CHAT_MODEL = '@cf/google/gemma-4-26b-a4b-it';
 const IMAGE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
-const VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
 const FONT_URL = 'https://cdn.jsdelivr.net/gh/googlefonts/noto-fonts@main/hinted/ttf/NotoSansMyanmar/NotoSansMyanmar-Regular.ttf';
 const DEFAULT_SETTINGS = { lang: 'my', role: 'helpful AI assistant' };
 
@@ -44,6 +44,25 @@ export default {
     return new Response('OK');
   }
 };
+
+async function askAI(env, messages, maxTokens) {
+  const started = Date.now();
+  const result = await env.AI.run(CHAT_MODEL, {
+    messages,
+    max_completion_tokens: maxTokens,
+    temperature: 0.4,
+    // စဉ်းစားချက် (thinking) ကို ပိတ်ထားရင် ပိုမြန်ပြီး အဖြေ ဗလာဖြစ်တာ လျော့ပါတယ်
+    chat_template_kwargs: { enable_thinking: false }
+  });
+  console.log('AI time (ms):', Date.now() - started);
+  const reply = (result.choices?.[0]?.message?.content || result.response || '').trim();
+  if (!reply) throw new Error('Empty AI response: ' + JSON.stringify(result).slice(0, 1000));
+  return reply;
+}
+
+function showTyping(env, chatId) {
+  return tgJson(env, 'sendChatAction', { chat_id: chatId, action: 'typing' });
+}
 
 async function getSettings(env, chatId) {
   const raw = await env.CHAT_HISTORY.get('settings_' + chatId);
@@ -127,7 +146,6 @@ async function handleMessage(message, env) {
   // Sticker, voice စတဲ့ စာမပါတာတွေကို ကျော်ပါ
   if (!text) return;
 
-  await tgJson(env, 'sendChatAction', { chat_id: chatId, action: 'typing' });  
   return handleChat(env, chatId, text);
 }
 
@@ -140,18 +158,18 @@ async function getHistory(env, chatId) {
 async function handleChat(env, chatId, text) {
   const settings = await getSettings(env, chatId);
   const isMyanmar = settings.lang === 'my' || /[\u1000-\u109F]/.test(text);
-  const sysPrompt = 'You are a ' + settings.role + '. Reply in ' + (isMyanmar ? 'Burmese' : 'English') + '.';
+  const sysPrompt = 'You are a ' + settings.role + '. ' +
+    (isMyanmar
+      ? 'Reply in natural, simple Burmese (Myanmar Unicode) with short, clear sentences. '
+      : 'Reply in clear English. ') +
+    'Keep answers concise. If you do not know or are unsure, say so. Never invent facts.';
 
+  await showTyping(env, chatId);
   const history = await getHistory(env, chatId);
   history.push({ role: 'user', content: text });
   const recent = history.slice(-11);
 
-  const result = await env.AI.run(CHAT_MODEL, {
-    messages: [{ role: 'system', content: sysPrompt }, ...recent],
-    max_tokens: 1024
-  });
-  const reply = result.response;
-  if (!reply) throw new Error('Empty AI response: ' + JSON.stringify(result));
+  const reply = await askAI(env, [{ role: 'system', content: sysPrompt }, ...recent], 700);
 
   recent.push({ role: 'assistant', content: reply });
   await env.CHAT_HISTORY.put(String(chatId), JSON.stringify(recent));
@@ -167,7 +185,9 @@ async function handleImage(env, chatId, input) {
 
 async function handlePhoto(env, message) {
   const chatId = message.chat.id;
-  const photo = message.photo[message.photo.length - 1];
+  // အရွယ် 1280px ထက် မကျော်တဲ့ အကြီးဆုံးပုံကို ရွေးပါ
+  const photo = message.photo.filter(p => Math.max(p.width, p.height) <= 1280).pop() || message.photo[0];
+  await showTyping(env, chatId);
 
   const fileRes = await tgJson(env, 'getFile', { file_id: photo.file_id });
   const fileData = await fileRes.json();
@@ -178,21 +198,44 @@ async function handlePhoto(env, message) {
   if (!download.ok) throw new Error('Photo download failed: ' + download.status);
   const imageBuffer = await download.arrayBuffer();
 
-  const result = await env.AI.run(VISION_MODEL, {
-    image: [...new Uint8Array(imageBuffer)],
-    prompt: message.caption || 'Describe this image.',
-    max_tokens: 512
-  });
-  await sendMessage(env, chatId, result.response || 'ပုံကို ဖတ်လို့ မရပါဘူး။');
+  const settings = await getSettings(env, chatId);
+  const caption = message.caption || '';
+  const isMyanmar = settings.lang === 'my' || /[\u1000-\u109F]/.test(caption);
+  const question = caption || (isMyanmar
+    ? 'ဒီပုံထဲမှာ ဘာတွေရှိလဲ ပြောပြပါ။ စာပါရင် အဲဒီစာကို ဖတ်ပြပါ။'
+    : 'Describe this image. If it contains text, read it.');
+
+  const reply = await askAI(env, [
+    {
+      role: 'system',
+      content: 'Reply in ' + (isMyanmar ? 'natural, simple Burmese' : 'English') +
+        '. Describe only what is visible. When reading text, copy it exactly as written. If something is unreadable, say so. Do not guess.'
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: question },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + toBase64(imageBuffer) } }
+      ]
+    }
+  ], 1000);
+  await sendMessage(env, chatId, reply);
+}
+
+function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
 }
 
 async function handlePdf(env, chatId, input) {
   const topic = input || 'General Information';
-  const result = await env.AI.run(CHAT_MODEL, {
-    messages: [{ role: 'user', content: 'Write a summary about: ' + topic + ' in Burmese. Use plain text without Markdown.' }],
-    max_tokens: 1500
-  });
-  if (!result.response) throw new Error('Empty AI response for PDF');
+  const summary = await askAI(env, [
+    { role: 'user', content: 'Write a summary about: ' + topic + ' in Burmese. Use plain text without Markdown. Do not invent facts.' }
+  ], 1500);
 
   const fontRes = await fetch(FONT_URL);
   if (!fontRes.ok) throw new Error('Font download failed: ' + fontRes.status);
@@ -203,7 +246,7 @@ async function handlePdf(env, chatId, input) {
 
   let page = pdfDoc.addPage([595, 842]);
   let y = 800;
-  for (const paragraph of result.response.split('\n')) {
+  for (const paragraph of summary.split('\n')) {
     for (const line of wrapText(paragraph, 495, 12, font)) {
       if (y < 50) {
         page = pdfDoc.addPage([595, 842]);
