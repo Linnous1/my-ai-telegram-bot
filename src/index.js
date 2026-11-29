@@ -1,6 +1,9 @@
 import { PDFDocument } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 
+// ⬇️ BotFather က ရတဲ့ token အသစ်ကို ' ' ကြားမှာ ထည့်ပါ (repo က Private ဖြစ်ရပါမယ်)
+const BOT_TOKEN = '9139524655:AAGRnHsv5DKmR5JIqBjQUsZZYvDiROJqyNI';
+
 const CHAT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const IMAGE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
@@ -14,7 +17,7 @@ export default {
     let chatId = null;
     try {
       console.log('env check', {
-        token: /^\d+:[\w-]+$/.test((env.TELEGRAM_BOT_TOKEN || '').trim()),
+        token: /^\d+:[\w-]+$/.test(getToken(env)),
         kv: !!env.CHAT_HISTORY,
         ai: !!env.AI
       });
@@ -239,7 +242,9 @@ function wrapText(text, maxWidth, fontSize, font) {
 }
 
 function getToken(env) {
-  return (env.TELEGRAM_BOT_TOKEN || '').trim();
+  // ကုဒ်ထဲမှာ မထည့်ရသေးရင် Cloudflare Secret ကို သုံးပါမယ်
+  const token = BOT_TOKEN === 'PASTE_NEW_TOKEN_HERE' ? env.TELEGRAM_BOT_TOKEN : BOT_TOKEN;
+  return (token || '').trim();
 }
 
 async function tg(env, method, options) {
